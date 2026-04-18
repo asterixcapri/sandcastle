@@ -1,0 +1,78 @@
+import { Effect } from "effect";
+import { Display } from "./Display.js";
+import { PromptError } from "./errors.js";
+/**
+ * Prompt argument keys that Sandcastle injects automatically.
+ * These cannot be overridden via `promptArgs`.
+ */
+export const BUILT_IN_PROMPT_ARG_KEYS = [
+    "SOURCE_BRANCH",
+    "TARGET_BRANCH",
+];
+const PLACEHOLDER_PATTERN = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+/**
+ * Validates that the user has not provided any built-in prompt argument keys.
+ * Fails with a PromptError if any built-in key is found in `args`.
+ */
+export const validateNoBuiltInArgOverride = (args) => {
+    for (const key of BUILT_IN_PROMPT_ARG_KEYS) {
+        if (key in args) {
+            return Effect.fail(new PromptError({
+                message: `"${key}" is a built-in prompt argument and cannot be overridden via promptArgs`,
+            }));
+        }
+    }
+    return Effect.void;
+};
+/**
+ * Scans a prompt for `{{KEY}}` placeholders and returns the keys that are
+ * missing from `providedArgs`, excluding built-in keys.
+ */
+export const findMissingPromptArgKeys = (prompt, providedArgs) => {
+    const matches = [...prompt.matchAll(PLACEHOLDER_PATTERN)];
+    const builtInSet = new Set(BUILT_IN_PROMPT_ARG_KEYS);
+    const seen = new Set();
+    const missing = [];
+    for (const m of matches) {
+        const key = m[1];
+        if (seen.has(key))
+            continue;
+        seen.add(key);
+        if (builtInSet.has(key))
+            continue;
+        if (key in providedArgs)
+            continue;
+        missing.push(key);
+    }
+    return missing;
+};
+export const substitutePromptArgs = (prompt, args, silentKeys) => {
+    const matches = [...prompt.matchAll(PLACEHOLDER_PATTERN)];
+    if (matches.length === 0 && Object.keys(args).length === 0) {
+        return Effect.succeed(prompt);
+    }
+    return Effect.gen(function* () {
+        const display = yield* Display;
+        // Collect all keys referenced in the prompt
+        const referencedKeys = new Set(matches.map((m) => m[1]));
+        // Check for missing keys (placeholder in prompt but no matching arg)
+        for (const key of referencedKeys) {
+            if (!(key in args)) {
+                return yield* Effect.fail(new PromptError({
+                    message: `Prompt argument "{{${key}}}" has no matching value in promptArgs`,
+                }));
+            }
+        }
+        // Warn about unused keys (arg provided but no matching placeholder)
+        // Skip keys listed in silentKeys (e.g. built-in args)
+        for (const key of Object.keys(args)) {
+            if (!referencedKeys.has(key) && !silentKeys?.has(key)) {
+                yield* display.status(`Prompt argument "${key}" was provided but not referenced in the prompt`, "warn");
+            }
+        }
+        // Replace all placeholders with their values
+        const result = prompt.replace(PLACEHOLDER_PATTERN, (_match, key) => args[key].toString());
+        return result;
+    });
+};
+//# sourceMappingURL=PromptArgumentSubstitution.js.map
